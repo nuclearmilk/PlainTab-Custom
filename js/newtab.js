@@ -1038,7 +1038,7 @@
             if (e.key === 'Escape') {
                 closeAll();
                 hideCorners();
-                document.querySelectorAll('.bm-folder.open').forEach(function (f) { f.classList.remove('open'); });
+                closeBookmarkMenus();
             }
             // WHY: Ctrl+Shift+W (Cmd+Shift+W on Mac) 作为设置面板的键盘快捷键
             if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'W') { e.preventDefault(); isSettingsPanelOpen ? closeSettings() : openSettings(); }
@@ -1049,8 +1049,8 @@
 
         document.addEventListener('click', function (e) {
             if (isSettingsPanelOpen && !settingsPanel.contains(e.target) && e.target !== settingsBtn && !settingsBtn.contains(e.target)) closeSettings();
-            if (!e.target.closest('.bm-folder')) {
-                document.querySelectorAll('.bm-folder.open').forEach(function (f) { f.classList.remove('open'); });
+            if (!e.target.closest('.bm-folder') && !e.target.closest('.bm-folder-menu')) {
+                closeBookmarkMenus();
             }
             hideCorners();
         });
@@ -1164,7 +1164,8 @@
         if (bookmarksBar) {
             bookmarksBar.addEventListener('dragstart', function (e) {
                 var item = e.target.closest('.bm-item');
-                if (!item) return;
+                if (!item || !item.draggable) return;
+                closeBookmarkMenus();
                 draggedBmEl = item;
                 draggedBmId = item.dataset.id;
                 e.dataTransfer.effectAllowed = 'move';
@@ -1177,7 +1178,18 @@
                 if (draggedBmEl) draggedBmEl.style.opacity = '1';
                 draggedBmEl = null;
                 draggedBmId = null;
+                if (_bmRefreshDeferred) {
+                    _bmRefreshDeferred = false;
+                    scheduleBookmarksRefresh();
+                }
             });
+
+            bookmarksBar.addEventListener('wheel', function (e) {
+                if (e.deltaY && bookmarksBar.scrollWidth > bookmarksBar.clientWidth) {
+                    bookmarksBar.scrollLeft += e.deltaY;
+                    e.preventDefault();
+                }
+            }, { passive: false });
 
             bookmarksBar.addEventListener('dragover', function (e) {
                 if (!draggedBmEl) return;
@@ -1350,14 +1362,144 @@
         return '';
     }
 
-    function createBookmarkDOM(node) {
+    var _bookmarksListenerBound = false;
+    var _bmRefreshTimer = null;
+    var _bmRenderSeq = 0;
+    var _bmRefreshDeferred = false;
+    var _lastBookmarksSignature = '';
+    var _bmMenuPortal = null;
+    var _bmOpenMenus = []; // [{ level, nodeId, triggerEl, menuEl }]
+    var _bmMenuCloseTimer = null;
+
+    function ensureBmMenuPortal() {
+        if (!_bmMenuPortal) {
+            _bmMenuPortal = document.getElementById('bmMenuPortal');
+        }
+        if (!_bmMenuPortal) {
+            _bmMenuPortal = document.createElement('div');
+            _bmMenuPortal.id = 'bmMenuPortal';
+            _bmMenuPortal.className = 'bm-menu-portal';
+            document.body.appendChild(_bmMenuPortal);
+        }
+        return _bmMenuPortal;
+    }
+
+    function clearBmMenuCloseTimer() {
+        if (_bmMenuCloseTimer) {
+            clearTimeout(_bmMenuCloseTimer);
+            _bmMenuCloseTimer = null;
+        }
+    }
+
+    function scheduleBmMenuClose(fromLevel) {
+        clearBmMenuCloseTimer();
+        var targetLevel = typeof fromLevel === 'number' ? fromLevel : 0;
+        _bmMenuCloseTimer = setTimeout(function () {
+            closeBookmarkMenus(targetLevel);
+        }, 160);
+    }
+
+    function closeBookmarkMenus(fromLevel) {
+        clearBmMenuCloseTimer();
+        var start = typeof fromLevel === 'number' ? fromLevel : 0;
+        for (var i = _bmOpenMenus.length - 1; i >= start; i--) {
+            var entry = _bmOpenMenus[i];
+            if (entry.triggerEl) entry.triggerEl.classList.remove('open');
+            if (entry.menuEl && entry.menuEl.parentNode) entry.menuEl.parentNode.removeChild(entry.menuEl);
+        }
+        _bmOpenMenus.length = Math.min(_bmOpenMenus.length, start);
+    }
+
+    function positionBmMenu(menuEl, triggerEl, level) {
+        var rect = triggerEl.getBoundingClientRect();
+        var vw = window.innerWidth;
+        var vh = window.innerHeight;
+        var margin = 8;
+
+        menuEl.style.left = '0px';
+        menuEl.style.top = '0px';
+        var menuRect = menuEl.getBoundingClientRect();
+
+        var left, top;
+        if (level === 0) {
+            left = Math.max(margin, Math.min(rect.left, vw - menuRect.width - margin));
+            top = rect.bottom + 4;
+            if (top + menuRect.height > vh - margin) {
+                top = Math.max(margin, vh - menuRect.height - margin);
+            }
+        } else {
+            left = rect.right + 2;
+            if (left + menuRect.width > vw - margin) {
+                left = Math.max(margin, rect.left - menuRect.width - 2);
+            }
+            top = Math.max(margin, Math.min(rect.top - 4, vh - menuRect.height - margin));
+        }
+
+        menuEl.style.left = Math.round(left) + 'px';
+        menuEl.style.top = Math.round(top) + 'px';
+    }
+
+    function openBookmarkMenu(node, triggerEl, level) {
+        clearBmMenuCloseTimer();
+        var existing = _bmOpenMenus[level];
+        if (existing && existing.triggerEl === triggerEl) {
+            closeBookmarkMenus(level + 1);
+            return;
+        }
+        closeBookmarkMenus(level);
+
+        var portal = ensureBmMenuPortal();
+        var menuEl = document.createElement('div');
+        menuEl.className = 'bm-folder-menu';
+        menuEl.dataset.level = String(level);
+
+        var children = node.children || [];
+        if (!children.length) {
+            var emptyTip = document.createElement('div');
+            emptyTip.className = 'bm-empty-tip';
+            emptyTip.textContent = '(Empty)';
+            menuEl.appendChild(emptyTip);
+        } else {
+            children.forEach(function (child) {
+                var childDOM = createBookmarkDOM(child, level + 1);
+                if (childDOM) menuEl.appendChild(childDOM);
+            });
+        }
+
+        menuEl.addEventListener('mouseenter', function () {
+            clearBmMenuCloseTimer();
+        });
+        menuEl.addEventListener('mouseover', function (e) {
+            clearBmMenuCloseTimer();
+            var item = e.target.closest('.bm-item');
+            if (item && menuEl.contains(item) && !item.classList.contains('bm-folder')) {
+                closeBookmarkMenus(level + 1);
+            }
+        });
+        menuEl.addEventListener('mouseleave', function () {
+            scheduleBmMenuClose(0);
+        });
+
+        portal.appendChild(menuEl);
+        triggerEl.classList.add('open');
+        positionBmMenu(menuEl, triggerEl, level);
+        _bmOpenMenus[level] = {
+            level: level,
+            nodeId: node.id,
+            triggerEl: triggerEl,
+            menuEl: menuEl
+        };
+    }
+
+    function createBookmarkDOM(node, level) {
+        var menuLevel = typeof level === 'number' ? level : 0;
         var el;
         if (node.url) {
             el = document.createElement('a');
             el.className = 'bm-item';
             el.href = node.url;
             el.title = node.title || node.url;
-            el.draggable = true;
+            el.draggable = menuLevel === 0;
             el.dataset.id = node.id;
             el.dataset.parentId = node.parentId;
 
@@ -1376,7 +1518,8 @@
             el = document.createElement('div');
             el.className = 'bm-item bm-folder';
             el.title = node.title || '';
-            el.draggable = true;
+            // 根节点（如书签栏、其他书签、移动设备书签）不可被 chrome.bookmarks.move 拖拽移动
+            el.draggable = menuLevel === 0 && node.parentId !== '0';
             el.dataset.id = node.id;
             el.dataset.parentId = node.parentId;
 
@@ -1390,25 +1533,73 @@
             folderTitle.textContent = node.title || '';
             el.appendChild(folderTitle);
 
-            var menu = document.createElement('div');
-            menu.className = 'bm-folder-menu';
-            node.children.forEach(function (child) {
-                var childDOM = createBookmarkDOM(child);
-                if (childDOM) menu.appendChild(childDOM);
+            el.addEventListener('mouseenter', function () {
+                if (draggedBmEl) return;
+                openBookmarkMenu(node, el, menuLevel);
             });
-            el.appendChild(menu);
-
-            // 点击切换文件夹展开状态（兼顾移动端/点击操作）
+            el.addEventListener('mouseleave', function () {
+                scheduleBmMenuClose(menuLevel);
+            });
             el.addEventListener('click', function (e) {
-                if (e.target.closest('.bm-folder-menu a')) return;
                 e.stopPropagation();
-                el.classList.toggle('open');
+                var current = _bmOpenMenus[menuLevel];
+                if (current && current.triggerEl === el) {
+                    closeBookmarkMenus(menuLevel);
+                } else {
+                    openBookmarkMenu(node, el, menuLevel);
+                }
             });
         }
         return el;
     }
 
-    var _bookmarksListenerBound = false;
+    function getBookmarkTreeSignature(items) {
+        return JSON.stringify(items.map(function mapNode(n) {
+            return {
+                id: n.id,
+                parentId: n.parentId,
+                title: n.title || '',
+                url: n.url || '',
+                children: n.children ? n.children.map(mapNode) : null
+            };
+        }));
+    }
+
+    function scheduleBookmarksRefresh() {
+        if (draggedBmEl) {
+            _bmRefreshDeferred = true;
+            return;
+        }
+        if (_bmRefreshTimer) clearTimeout(_bmRefreshTimer);
+        _bmRefreshTimer = setTimeout(function () {
+            _bmRefreshTimer = null;
+            initBookmarksBar();
+        }, 60);
+    }
+
+    function bindBookmarksListeners() {
+        if (_bookmarksListenerBound) return;
+        _bookmarksListenerBound = true;
+
+        if (typeof chrome !== 'undefined' && chrome.bookmarks) {
+            var bmEvents = ['onCreated', 'onRemoved', 'onChanged', 'onMoved', 'onChildrenReordered', 'onImportEnded'];
+            bmEvents.forEach(function (evName) {
+                if (chrome.bookmarks[evName] && chrome.bookmarks[evName].addListener) {
+                    chrome.bookmarks[evName].addListener(scheduleBookmarksRefresh);
+                }
+            });
+        }
+
+        document.addEventListener('visibilitychange', function () {
+            if (!document.hidden) scheduleBookmarksRefresh();
+        });
+        window.addEventListener('focus', function () {
+            scheduleBookmarksRefresh();
+        });
+        window.addEventListener('resize', function () {
+            closeBookmarkMenus();
+        });
+    }
 
     function initBookmarksBar() {
         var barEl = document.getElementById('bookmarksBar');
@@ -1420,41 +1611,67 @@
             return;
         }
 
+        bindBookmarksListeners();
+        var seq = ++_bmRenderSeq;
+
         try {
             chrome.bookmarks.getTree(function (tree) {
+                if (seq !== _bmRenderSeq) return;
+                if (chrome.runtime && chrome.runtime.lastError) {
+                    warn('Bookmarks', chrome.runtime.lastError.message);
+                    return;
+                }
                 if (!tree || !tree.length || !tree[0].children) {
+                    _lastBookmarksSignature = '';
+                    closeBookmarkMenus();
                     wrapper.style.display = 'none';
                     return;
                 }
 
                 // 智能识别 Chrome (书签栏) 与 Edge (收藏夹栏 / Favorites bar)
-                var root = tree[0];
-                var barNode = root.children.find(function (c) {
-                    return c.id === '1' || /Bookmarks|Favorites|书签|收藏/i.test(c.title);
-                }) || root.children[0];
+                var roots = tree[0].children;
+                var barNode = roots.find(function (c) {
+                    return c.id === '1';
+                }) || roots.find(function (c) {
+                    return /^(Bookmarks(\s+bar)?|Favorites(\s+bar)?|书签栏|收藏夹栏)$/i.test(c.title || '');
+                }) || roots[0];
 
-                if (!barNode || !barNode.children || !barNode.children.length) {
+                // 收集主书签栏内容，以及非空的“其他书签 / 移动设备书签”等根文件夹，避免新收藏落在其他书签时不可见
+                var items = [];
+                if (barNode && barNode.children && barNode.children.length) {
+                    items = items.concat(barNode.children);
+                }
+                roots.forEach(function (rootFolder) {
+                    if (rootFolder !== barNode && rootFolder.children && rootFolder.children.length) {
+                        items.push(rootFolder);
+                    }
+                });
+
+                if (!items.length) {
+                    _lastBookmarksSignature = '';
+                    closeBookmarkMenus();
                     wrapper.style.display = 'none';
                     return;
                 }
 
+                var sig = getBookmarkTreeSignature(items);
+                if (sig === _lastBookmarksSignature && barEl.children.length > 0) {
+                    wrapper.style.display = '';
+                    return;
+                }
+                _lastBookmarksSignature = sig;
+
+                closeBookmarkMenus();
                 wrapper.style.display = '';
                 barEl.innerHTML = '';
-                barNode.children.forEach(function (child) {
-                    var itemEl = createBookmarkDOM(child);
+                items.forEach(function (child) {
+                    var itemEl = createBookmarkDOM(child, 0);
                     if (itemEl) barEl.appendChild(itemEl);
                 });
-
-                // 绑定书签增删改变动实时监听（仅绑定一次）
-                if (!_bookmarksListenerBound && chrome.bookmarks.onCreated) {
-                    _bookmarksListenerBound = true;
-                    chrome.bookmarks.onCreated.addListener(initBookmarksBar);
-                    chrome.bookmarks.onRemoved.addListener(initBookmarksBar);
-                    chrome.bookmarks.onChanged.addListener(initBookmarksBar);
-                    chrome.bookmarks.onMoved.addListener(initBookmarksBar);
-                }
             });
         } catch (err) {
+            _lastBookmarksSignature = '';
+            closeBookmarkMenus();
             wrapper.style.display = 'none';
             warn('Bookmarks', err.message);
         }
