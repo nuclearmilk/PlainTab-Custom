@@ -1,4 +1,4 @@
-# PlainTab Custom v6
+# PlainTab Custom v7
 
 基于 PlainTab `v3.1.4` 制作的独立非官方定制版。
 
@@ -7,7 +7,7 @@
 
 ## 下载与安装
 
-1. 克隆本仓库或点击右上角 **Code → Download ZIP** 下载源码并解压到一个固定目录：
+1. 前往 [Releases](https://github.com/nuclearmilk/PlainTab-Custom/releases) 页面下载最新版的压缩包（例如 `PlainTab-3.1.4.v7.zip`）并解压到固定目录；或克隆本仓库：
    ```bash
    git clone https://github.com/nuclearmilk/PlainTab-Custom.git
    ```
@@ -33,6 +33,9 @@
 - 高级设置新增 **Bookmarks opacity（书签背景不透明度）** 滑块与数值框，支持实时平滑调节。
 - 增加 HTML5 长按拖拽排序，并通过 `chrome.bookmarks.move` 将顺序同步到 Chrome 原生书签树。
 - 修复设置加载时提前保存导致图标透明度和书签透明度被重置的问题。
+- 新增对“其他书签 / 移动设备书签”等非空根文件夹的自动展示（置于书签栏末尾并禁止误拖拽根节点），避免新收藏未放在主书签栏时不可见。
+- 修复主书签栏初始为空时未绑定变更监听的问题，补充 `onChildrenReordered` / `onImportEnded` 及标签页重新聚焦/可见（`visibilitychange`、`focus`）时的防抖增量刷新（签名比对避免闪烁）。
+- 重构文件夹下拉菜单为 `body` 级悬浮层（`#bmMenuPortal`），解决 32px 书签栏横向滚动裁剪下拉菜单的问题，支持多级子文件夹展开与鼠标滚轮横向滚动书签栏。
 
 ### 2. 搜索框体验与交互优化
 
@@ -56,4 +59,4 @@
 
 ## 版本说明
 
-此版本继续使用 `3.1.4` 作为上游基线版本号，并以 `Custom v6` 标识本定制版本。它没有合并 PlainTab `3.2.x` 的后续更新。
+此版本继续使用 `3.1.4` 作为上游基线版本号，并以 `Custom v7` 标识本定制版本。它没有合并 PlainTab `3.2.x` 的后续更新。
